@@ -16,6 +16,20 @@ export function nativeTabReader(connection: unknown, send: RemoteSender, capabil
 
 type RuntimeClientConstructor = new (profile?: string, timeout?: number, pairing?: null, environment?: string | null) => RuntimeConnection
 
+const initializedStores = new Set<string>()
+
+export function initializeEnvironmentStore(file: string): void {
+  const execution = join(dirname(file), '..', '..', 'shared', 'remote-runtime', 'host-store', 'runtime-environment-store-execution.js')
+  // Older Orca releases predate worker-backed environment storage.
+  if (initializedStores.has(execution) || !existsSync(execution)) return
+  const { useInlineEnvironmentStoreForCli } = createRequire(file)(execution) as { useInlineEnvironmentStoreForCli(): void }
+  // We embed the CLI client in a Node plugin worker, not Orca's Electron main
+  // process. Match the CLI bootstrap before the first pairing-store operation:
+  // its background worker entry cannot be resolved in every packaged layout.
+  useInlineEnvironmentStoreForCli()
+  initializedStores.add(execution)
+}
+
 export function runtimeClientModule(): string {
   const contents = process.execPath.indexOf('/Contents/')
   const roots = [
@@ -56,6 +70,7 @@ export async function revealChatWithConnections(remote: RuntimeConnection, deskt
 export const desktopNavigation: ChatNavigation = {
   async revealChat(location) {
     const file = runtimeClientModule()
+    initializeEnvironmentStore(file)
     const { RuntimeClient } = createRequire(file)(file) as { RuntimeClient: RuntimeClientConstructor }
     const runtimeDir = dirname(file)
     const out = join(runtimeDir, '..', '..')
