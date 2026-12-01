@@ -1,7 +1,7 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import { desktopNavigation, type ChatNavigation } from './navigation'
 import type { AgentRow, Snapshot } from './protocol'
-import { listRemoteAgents, focusRemoteAgent, listPairedEnvironments } from './remote'
+import { listRemoteAgents, focusRemoteAgent, listPairedEnvironments, listLocalBotWorkspaces } from './remote'
 
 type NavigableAgent = AgentRow & { remoteEnvironment?: string; remoteSessionId?: string | null; remoteKind?: 'chat' | 'terminal'; remoteWorktreeId?: string }
 
@@ -10,10 +10,16 @@ export default function activate(orca: OrcaWorkerApi, navigation: ChatNavigation
   orca.panels.handle('agents.snapshot', async (): Promise<Snapshot> => {
     const { workspaces, truncated } = await orca.host.call('workspace.list', { includeStatus: true })
     const agents: NavigableAgent[] = []
-    const diagnostics = [`Live Agents 0.1.10`, `Desktop workspace API: ${workspaces.length} workspaces.`]
+    const diagnostics = [`Live Agents 0.1.11`, `Desktop workspace API: ${workspaces.length} workspaces.`]
     const warnings: string[] = truncated ? ['Orca returned a partial workspace list.'] : []
     // Bound concurrency so a large workspace collection cannot flood the host.
-    const localWorkspaces = workspaces.filter((workspace) => !workspace.hostId?.startsWith('runtime:'))
+    let bots = { ids: new Set<string>(), paths: new Set<string>() }
+    try {
+      const result = await listLocalBotWorkspaces()
+      bots = result
+      if (result.truncated) diagnostics.push('Bot workspace ownership data was partial; some bots may remain visible.')
+    } catch { diagnostics.push('Bot workspace ownership could not be read; some bots may remain visible.') }
+    const localWorkspaces = workspaces.filter((workspace) => !workspace.hostId?.startsWith('runtime:') && !bots.ids.has(workspace.id) && !bots.paths.has(workspace.path))
     for (let offset = 0; offset < localWorkspaces.length; offset += 6) {
       await Promise.all(localWorkspaces.slice(offset, offset + 6).map(async (workspace) => {
         try {

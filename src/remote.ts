@@ -53,6 +53,23 @@ export async function runCli(args: string[]): Promise<unknown> {
   })
 }
 
+export function isBotWorkspace(workspace: { bot?: unknown; botHome?: unknown }): boolean {
+  return workspace.botHome === true || (typeof workspace.bot === 'string' && workspace.bot.trim().length > 0)
+}
+
+export async function listLocalBotWorkspaces(): Promise<{ ids: Set<string>; paths: Set<string>; truncated: boolean }> {
+  const result = await runCli(['worktree', 'ps', '--environment', 'local', '--limit', '500', '--json']) as { worktrees?: unknown; truncated?: boolean }
+  if (!Array.isArray(result?.worktrees)) throw new Error('Orca returned no workspace ownership data.')
+  const ids = new Set<string>()
+  const paths = new Set<string>()
+  for (const workspace of result.worktrees) {
+    if (!workspace || !isBotWorkspace(workspace)) continue
+    if (typeof workspace.worktreeId === 'string') ids.add(workspace.worktreeId)
+    if (typeof workspace.path === 'string') paths.add(workspace.path)
+  }
+  return { ids, paths, truncated: result.truncated === true }
+}
+
 export async function listRemoteAgents(environment: string): Promise<RemoteListing> {
   const result = await runCli(['agent', 'list', '--environment', environment, '--json']) as { agents?: unknown; truncated?: boolean }
   if (!Array.isArray(result?.agents)) throw new Error('Orca CLI returned no agent list.')
@@ -74,6 +91,7 @@ export async function listRemoteAgents(environment: string): Promise<RemoteListi
       lastActivityAt: typeof item.updatedAt === 'number' && Number.isFinite(item.updatedAt) && item.updatedAt > 0 ? item.updatedAt : 0
     })
   }
+  const botWorkspaces = new Set<string>()
   let unreadWarning: string | undefined
   try {
     const statuses = await runCli(['worktree', 'ps', '--environment', environment, '--limit', '500', '--json']) as { worktrees?: unknown; truncated?: boolean }
@@ -81,6 +99,7 @@ export async function listRemoteAgents(environment: string): Promise<RemoteListi
     const unreadByWorkspace = new Map<string, boolean>()
     for (const workspace of statuses.worktrees) {
       if (!workspace || typeof workspace.worktreeId !== 'string') continue
+      if (isBotWorkspace(workspace)) botWorkspaces.add(workspace.worktreeId)
       if (typeof workspace.unread === 'boolean') unreadByWorkspace.set(workspace.worktreeId, workspace.unread)
 
     }
@@ -90,7 +109,7 @@ export async function listRemoteAgents(environment: string): Promise<RemoteListi
     }
     if (statuses.truncated) unreadWarning = 'Some workspace unread statuses were omitted by Orca.'
   } catch { unreadWarning = 'Workspace unread status could not be read; agent status is still available.' }
-  return { agents, truncated: result.truncated === true, ...(unreadWarning ? { unreadWarning } : {}) }
+  return { agents: agents.filter((agent) => !botWorkspaces.has(agent.worktreeId)), truncated: result.truncated === true, ...(unreadWarning ? { unreadWarning } : {}) }
 }
 
 export async function focusRemoteAgent(environment: string, sessionId: string): Promise<void> {

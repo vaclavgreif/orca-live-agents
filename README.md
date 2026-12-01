@@ -5,6 +5,7 @@ An always-visible right-sidebar panel listing agents across Orca workspaces. Kee
 - Defaults to newest activity within each status group. The order selector also offers oldest activity, project name and unread first; your choice is saved. Unknown activity times sort last.
 - Search by project, task title, workspace, branch or agent name; filtering is instant and case-insensitive. Show done also applies to search results.
 - Compact two-line rows show a bold project name and task title, using small text close to Orca’s project sidebar.
+- Hides bot homes and bot-owned workspaces using Orca’s workspace ownership metadata, including bot worker sessions.
 - Groups local and paired remote agents into Needs you, Working and optional Done.
 - Uses small colored dots: amber for working/waiting, red for blocked, green for done, and a separate blue dot for unread updates. Unread completed work remains visible even with Show done off.
 - Updates on status and workspace events, reconciling every 15 seconds while visible.

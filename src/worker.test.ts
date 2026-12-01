@@ -184,3 +184,37 @@ test('remote CLI reports useful error codes and refuses unverified focus', async
   process.env.LIVE_AGENTS_TEST_CLI_MODE = 'focus-unavailable'
   await assert.rejects(() => focusRemoteAgent('test-remote', 'terminal-session'), /could not bring that terminal into view/)
 })
+
+
+test('excludes bot homes and bot-owned workspaces locally without filtering by title', async () => {
+  const host = mockHost({ results: {
+    'workspace.list': { workspaces: [
+      { ...workspaces[0], id: 'bot-home', path: '/tmp/test-bot' },
+      { ...workspaces[0], id: 'different-api-id', path: '/tmp/test-bot-child' },
+      workspaces[1]
+    ], truncated: false },
+    'agents.list': { agents: [{ ...agent, title: 'Swissblanc Monitor' }] }
+  } })
+  const worker = await mountWorker(workerModule, { host })
+  try {
+    const data = await worker.request('agents.snapshot')
+    assert.equal(data.agents.length, 1)
+    assert.equal(data.agents[0].workspaceId, 'beta')
+    assert.equal(data.agents[0].title, 'Swissblanc Monitor')
+    assert.deepEqual(host.callsOf('agents.list'), [{ workspaceId: 'beta' }])
+  } finally { await worker.deactivate() }
+})
+
+test('excludes bot-owned remote agents from snapshots and navigation', async () => {
+  process.env.LIVE_AGENTS_TEST_CLI_MODE = 'bot'
+  const host = mockHost({ results: {
+    'workspace.list': { workspaces: [{ ...workspaces[0], hostId: 'runtime:test-remote' }], truncated: false }
+  } })
+  const worker = await mountWorker(workerModule, { host })
+  try {
+    const data = await worker.request('agents.snapshot')
+    assert.equal(data.agents.length, 0)
+    assert.deepEqual(data.warnings, [])
+    await assert.rejects(() => worker.request('agents.open', { key: JSON.stringify(['test-remote', 'remote-session']) }), /no longer listed/)
+  } finally { await worker.deactivate() }
+})
