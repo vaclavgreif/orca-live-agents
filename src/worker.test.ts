@@ -4,7 +4,7 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import type { ChatLocation } from './navigation'
 
 const revealedChats: ChatLocation[] = []
-const workerModule = { default: (orca: OrcaWorkerApi) => main.default(orca, { revealChat: async (location) => { revealedChats.push(location) } }) }
+const workerModule = { default: (orca: OrcaWorkerApi) => main.default(orca, { revealChat: async (location) => { revealedChats.push(location) } }, async () => undefined) }
 
 let originalCli: string | undefined
 beforeEach(async () => {
@@ -216,5 +216,32 @@ test('excludes bot-owned remote agents from snapshots and navigation', async () 
     assert.equal(data.agents.length, 0)
     assert.deepEqual(data.warnings, [])
     await assert.rejects(() => worker.request('agents.open', { key: JSON.stringify(['test-remote', 'remote-session']) }), /no longer listed/)
+  } finally { await worker.deactivate() }
+})
+
+
+test('local chat clicks use native Orca identities and select the chosen chat after opening its workspace', async () => {
+  const host = mockHost({ results: {
+    'workspace.list': { workspaces: [workspaces[0]], truncated: false },
+    'agents.list': { agents: [
+      { ...agent, terminalId: null, sessionId: 'provider-session-first' },
+      { ...agent, terminalId: null, sessionId: 'provider-session-second' }
+    ] },
+    'workspace.open': { opened: true }
+  } })
+  const module = { default: (orca: OrcaWorkerApi) => main.default(orca, { revealChat: async (location) => { revealedChats.push(location) } }, async () => [
+    { sessionId: 'orca-first', worktreeId: 'repo::/tmp/alpha', title: 'First chat', agent: 'codex', state: 'done', updatedAt: 1 },
+    { sessionId: 'orca-second', worktreeId: 'repo::/tmp/alpha', title: 'Second chat', agent: 'codex', state: 'working', updatedAt: 2 }
+  ]) }
+  const worker = await mountWorker(module, { host })
+  try {
+    const data = await worker.request('agents.snapshot')
+    assert.equal(data.agents.length, 2)
+    assert.equal(JSON.stringify(data).includes('provider-session'), false)
+    const selected = data.agents.find((row) => row.title === 'Second chat')!
+    await worker.request('agents.open', { key: selected.key })
+    assert.deepEqual(revealedChats, [{ environment: 'local', worktreeId: 'repo::/tmp/alpha', sessionId: 'orca-second' }])
+    assert.deepEqual(host.callsOf('workspace.open'), [{ workspaceId: 'alpha' }])
+    assert.equal(host.callsOf('terminal.focus').length, 0)
   } finally { await worker.deactivate() }
 })

@@ -46,9 +46,49 @@ export function runtimeClientModule(): string {
   throw new Error('This Orca installation does not expose its desktop navigation client.')
 }
 
+export function localRuntimeClient(): RuntimeConnection {
+  const file = runtimeClientModule()
+  initializeEnvironmentStore(file)
+  const { RuntimeClient } = createRequire(file)(file) as { RuntimeClient: RuntimeClientConstructor }
+  return new RuntimeClient(undefined, 15000, null, null)
+}
+
+export type LocalChat = { sessionId: string; worktreeId: string; title: string; agent: string; state: 'working' | 'blocked' | 'waiting' | 'done'; updatedAt: number }
+
+export async function listLocalChats(client: RuntimeConnection = localRuntimeClient()): Promise<LocalChat[]> {
+  const reply = await client.call('agent.list', {})
+  const result = reply.result as { agents?: unknown; truncated?: boolean }
+  if (!Array.isArray(result?.agents)) throw new Error('Orca returned no native agent inventory.')
+  if (result.truncated) throw new Error('Orca returned an incomplete native agent inventory.')
+  return result.agents.flatMap((agent) => {
+    if (agent?.kind !== 'chat') return []
+    if (typeof agent.orcaSessionId !== 'string' || typeof agent.worktreeId !== 'string' || !['working', 'blocked', 'waiting', 'done'].includes(agent.state)) throw new Error('Orca returned an invalid native agent identity.')
+    return [{ sessionId: agent.orcaSessionId, worktreeId: agent.worktreeId, title: typeof agent.title === 'string' ? agent.title.slice(0, 512) : '', agent: typeof agent.agent === 'string' ? agent.agent : 'Agent', state: agent.state, updatedAt: typeof agent.updatedAt === 'number' && Number.isFinite(agent.updatedAt) ? agent.updatedAt : 0 }]
+  })
+}
+
+function worktreeSelector(id: string): string {
+  return id.startsWith('folder:') ? id : `id:${id}`
+}
+
+export async function activateLocalChat(client: RuntimeConnection, location: ChatLocation): Promise<void> {
+  const params = { worktree: worktreeSelector(location.worktreeId) }
+  const reply = await client.call('session.tabs.list', params)
+  type Tabs = { worktree?: string; tabs?: { id: string; type: string; sessionId?: string; isActive?: boolean }[] }
+  const snapshot = reply.result as Tabs
+  if (snapshot?.worktree !== location.worktreeId || !Array.isArray(snapshot.tabs)) throw new Error('Orca did not return the requested local workspace.')
+  const matches = snapshot.tabs.filter((tab) => tab.type === 'agent-session' && tab.sessionId === location.sessionId)
+  const tab = matches.find((item) => item.isActive) ?? matches[0]
+  if (!tab?.id) throw new Error('Could not locate this chat in the local tab listing.')
+  const revealed = (await client.call('agentSession.reveal', { sessionId: location.sessionId })).result as { ok?: boolean; sessionId?: string; workspaceId?: string }
+  if (revealed?.ok !== true || revealed.sessionId !== location.sessionId || revealed.workspaceId !== location.worktreeId) throw new Error('Orca did not confirm the requested local chat identity.')
+  const confirmed = (await client.call('session.tabs.list', params)).result as Tabs
+  if (confirmed?.worktree !== location.worktreeId || !confirmed.tabs?.some((item) => item.id === tab.id && item.sessionId === location.sessionId && item.isActive)) throw new Error('Orca did not confirm that the selected chat became active.')
+}
+
 export async function revealChatWithConnections(remote: RuntimeConnection, desktop: RuntimeConnection, location: ChatLocation): Promise<void> {
   // The agent status pane key is synthetic; only the tab snapshot gives the real tab ID.
-  const reply = await remote.call('session.tabs.list', { worktree: `id:${location.worktreeId}` })
+  const reply = await remote.call('session.tabs.list', { worktree: worktreeSelector(location.worktreeId) })
   const snapshot = reply.result as { worktree?: string; tabs?: { id?: string; type?: string; sessionId?: string; isActive?: boolean }[] }
   if (snapshot?.worktree !== location.worktreeId || !Array.isArray(snapshot.tabs)) {
     throw new Error('Orca did not return the requested chat workspace.')
@@ -69,6 +109,7 @@ export async function revealChatWithConnections(remote: RuntimeConnection, deskt
 
 export const desktopNavigation: ChatNavigation = {
   async revealChat(location) {
+    if (location.environment === 'local') return activateLocalChat(localRuntimeClient(), location)
     const file = runtimeClientModule()
     initializeEnvironmentStore(file)
     const { RuntimeClient } = createRequire(file)(file) as { RuntimeClient: RuntimeClientConstructor }

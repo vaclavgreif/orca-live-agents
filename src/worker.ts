@@ -1,16 +1,16 @@
 import type { OrcaWorkerApi } from 'orca/worker'
-import { desktopNavigation, type ChatNavigation } from './navigation'
+import { desktopNavigation, type ChatNavigation, listLocalChats, type LocalChat } from './navigation'
 import type { AgentRow, Snapshot } from './protocol'
 import { listRemoteAgents, focusRemoteAgent, listPairedEnvironments, listLocalBotWorkspaces } from './remote'
 
-type NavigableAgent = AgentRow & { remoteEnvironment?: string; remoteSessionId?: string | null; remoteKind?: 'chat' | 'terminal'; remoteWorktreeId?: string }
+type NavigableAgent = AgentRow & { localChat?: { sessionId: string; worktreeId: string }; remoteEnvironment?: string; remoteSessionId?: string | null; remoteKind?: 'chat' | 'terminal'; remoteWorktreeId?: string }
 
-export default function activate(orca: OrcaWorkerApi, navigation: ChatNavigation = desktopNavigation): void {
+export default function activate(orca: OrcaWorkerApi, navigation: ChatNavigation = desktopNavigation, readLocalChats: () => Promise<LocalChat[] | undefined> = listLocalChats): void {
   let known = new Map<string, NavigableAgent>()
   orca.panels.handle('agents.snapshot', async (): Promise<Snapshot> => {
     const { workspaces, truncated } = await orca.host.call('workspace.list', { includeStatus: true })
     const agents: NavigableAgent[] = []
-    const diagnostics = [`Live Agents 0.1.11`, `Desktop workspace API: ${workspaces.length} workspaces.`]
+    const diagnostics = [`Live Agents 0.1.12`, `Desktop workspace API: ${workspaces.length} workspaces.`]
     const warnings: string[] = truncated ? ['Orca returned a partial workspace list.'] : []
     // Bound concurrency so a large workspace collection cannot flood the host.
     let bots = { ids: new Set<string>(), paths: new Set<string>() }
@@ -20,11 +20,27 @@ export default function activate(orca: OrcaWorkerApi, navigation: ChatNavigation
       if (result.truncated) diagnostics.push('Bot workspace ownership data was partial; some bots may remain visible.')
     } catch { diagnostics.push('Bot workspace ownership could not be read; some bots may remain visible.') }
     const localWorkspaces = workspaces.filter((workspace) => !workspace.hostId?.startsWith('runtime:') && !bots.ids.has(workspace.id) && !bots.paths.has(workspace.path))
+    let nativeChats: LocalChat[] | undefined
+    try { nativeChats = await readLocalChats() }
+    catch { warnings.push('Could not read native local chat identities; exact chat navigation may be unavailable.') }
+    for (const workspace of localWorkspaces) {
+      const chats = nativeChats?.filter((chat) => chat.worktreeId === workspace.id || chat.worktreeId.endsWith(`::${workspace.path}`)) ?? []
+      for (const chat of chats) agents.push({
+        key: JSON.stringify([workspace.id, chat.sessionId]), workspaceId: workspace.id,
+        workspace: [workspace.project, workspace.name].filter((v, i, a) => v && a.indexOf(v) === i).join(' / '),
+        project: workspace.project || workspace.name, branch: workspace.name,
+        ...(typeof workspace.status?.unread === 'boolean' ? { unread: workspace.status.unread } : {}),
+        title: chat.title || `${chat.agent} · ${workspace.name}`, agent: chat.agent, state: chat.state,
+        lastActivityAt: chat.updatedAt, since: 0, terminalId: null,
+        localChat: { sessionId: chat.sessionId, worktreeId: chat.worktreeId }
+      })
+    }
     for (let offset = 0; offset < localWorkspaces.length; offset += 6) {
       await Promise.all(localWorkspaces.slice(offset, offset + 6).map(async (workspace) => {
         try {
           const result = await orca.host.call('agents.list', { workspaceId: workspace.id })
           result.agents.forEach((agent, index) => {
+            if (nativeChats !== undefined && !agent.terminalId) return
             agents.push({
               key: JSON.stringify([workspace.id, agent.sessionId ?? agent.terminalId ?? index]),
               workspaceId: workspace.id,
@@ -114,6 +130,11 @@ export default function activate(orca: OrcaWorkerApi, navigation: ChatNavigation
   orca.panels.handle('agents.open', async ({ key }) => {
     const row = known.get(key)
     if (!row) throw new Error('This agent is no longer listed. Refresh and try again.')
+    if (row.localChat) {
+      await orca.host.call('workspace.open', { workspaceId: row.workspaceId })
+      await navigation.revealChat({ environment: 'local', ...row.localChat })
+      return { opened: true }
+    }
     if (row.remoteKind === 'chat' && row.remoteEnvironment && row.remoteSessionId && row.remoteWorktreeId) {
       await navigation.revealChat({ environment: row.remoteEnvironment, worktreeId: row.remoteWorktreeId, sessionId: row.remoteSessionId })
       return { opened: true }
