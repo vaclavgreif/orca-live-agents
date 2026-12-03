@@ -104,3 +104,35 @@ test('native boundary drops transcript content and reports partial inventory', (
   assert.equal(parsed.partial, true)
   assert.equal(JSON.stringify(parsed).includes('PRIVATE'), false)
 })
+
+test('a complete per-host snapshot is not partial merely because it excludes paired hosts', async () => {
+  const f = fixture([{ id: 'server', name: 'Server' }])
+  const request = f.io.request
+  f.io.request = (host, ...args) => host === 'local'
+    ? Promise.resolve({ worktrees: [workspace], truncated: false, hostScope: { hostIds: ['local'], omittedHostIds: ['runtime:server'] } })
+    : request(host, ...args)
+  try {
+    await f.hub.read(); f.ready()
+    f.stream('session.tabs.subscribeAll', 'server').receive({ type: 'snapshots', authoritative: true, snapshots: [{ worktree: 'w', tabs: [tab()] }] })
+    f.stream('runtime.clientEvents.subscribe', 'server').receive({ type: 'ready' })
+    const snapshot = f.hub.snapshot()
+    assert.deepEqual(snapshot.warnings, [])
+    assert.equal(snapshot.live, true)
+    assert.equal(snapshot.agents.length, 2)
+  } finally { f.hub.dispose() }
+})
+
+test('real truncation and failed paired-host reads still warn', async () => {
+  const f = fixture([{ id: 'server', name: 'Server' }])
+  f.io.request = async (host) => {
+    if (host === 'server') throw new Error('Offline')
+    return { worktrees: [workspace], truncated: true, hostScope: { hostIds: ['local'], omittedHostIds: ['runtime:server'] } }
+  }
+  try {
+    await f.hub.read(); f.ready()
+    const snapshot = f.hub.snapshot()
+    assert.ok(snapshot.warnings.includes('Local: Orca returned a partial workspace inventory.'))
+    assert.ok(snapshot.warnings.some((warning) => warning.startsWith('Server: Native workspace snapshot unavailable')))
+    assert.equal(snapshot.live, false)
+  } finally { f.hub.dispose() }
+})

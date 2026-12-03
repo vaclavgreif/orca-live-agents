@@ -18,7 +18,7 @@ Requires Orca 1.4.285 or newer. Remote hosts must already be paired in the deskt
 Use **Install plugin → Git** with:
 
 ```text
-https://github.com/vaclavgreif/orca-live-agents#v0.3.0
+https://github.com/vaclavgreif/orca-live-agents#v0.3.1
 ```
 
 Or install with the desktop computer's CLI:
@@ -49,7 +49,7 @@ The worker reads an initial `worktree.ps` snapshot directly through Orca's nativ
 
 Healthy connections have no periodic inventory polling and launch no CLI subprocesses. Panels read the worker's cache and receive pushed updates. An initial native snapshot is still necessary when the worker starts. Manual refresh requests a new native snapshot; while a connection is unavailable, a visible panel also retries native snapshots every 15 seconds. Streams reconnect independently with backoff and reject callbacks from retired connections. An unavailable remote host does not delay a healthy local host's first snapshot.
 
-Open tabs control chat membership. Retained closed chats and bot sessions in the status feed cannot create rows. Terminal agents come from native workspace metadata, constrained by open terminal tabs. Up to 16 hosts receive chat status subscriptions, with up to 2,000 status records per host; additional hosts retain native inventory snapshots and recovery refreshes. Truncated workspace inventories are reported.
+Open tabs control chat membership. Retained closed chats and bot sessions in the status feed cannot create rows. Terminal agents come from native workspace metadata, constrained by open terminal tabs. Up to 16 hosts receive chat status subscriptions, with up to 2,000 status records per host; additional hosts retain native inventory snapshots and recovery refreshes. Truncated workspace inventories are reported. Remote hosts excluded from a local response are read and monitored through their separate connections; their exclusion does not mean the local inventory is truncated.
 
 The native transport uses Orca internals, which may change between releases. If subscriptions are unavailable, Connection details reports native snapshot fallback. If the native inventory itself fails, existing cached rows are retained and a warning is shown.
 

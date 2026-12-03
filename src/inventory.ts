@@ -28,9 +28,11 @@ const time = (value: unknown) => typeof value === 'number' && Number.isFinite(va
 const state = (value: unknown): AgentRow['state'] | undefined => states.includes(String(value)) ? value as AgentRow['state'] : undefined
 
 export function parseWorkspaces(value: unknown): { workspaces: Workspace[]; partial: boolean } {
-  const data = value as { worktrees?: unknown; truncated?: boolean; hostScope?: { omittedHostIds?: unknown[] } }
+  const data = value as { worktrees?: unknown; truncated?: boolean }
   if (!Array.isArray(data?.worktrees)) throw new Error('Invalid native workspace inventory.')
-  return { partial: data.truncated === true || !!data.hostScope?.omittedHostIds?.length, workspaces: data.worktrees.flatMap((w) => {
+  // Each host is queried separately. omittedHostIds names other execution hosts,
+  // not missing rows from this host; those hosts have their own connection health.
+  return { partial: data.truncated === true, workspaces: data.worktrees.flatMap((w) => {
     if (!w || typeof w.worktreeId !== 'string') return []
     const name = text(w.displayName, text(w.branch, w.worktreeId))
     const project = text(w.repo, name)
@@ -178,7 +180,7 @@ export class NativeInventory {
     })
   }
   snapshot(): Snapshot {
-    const rows = new Map<string, InventoryRow>(), warnings: string[] = [], diagnostics = ['Live Agents 0.3.0', 'Native workspace/tab/status inventory; no CLI inventory calls.']
+    const rows = new Map<string, InventoryRow>(), warnings: string[] = [], diagnostics = ['Live Agents 0.3.1', 'Native workspace/tab/status inventory; no CLI inventory calls.']
     let live = this.hosts.size > 0 && !this.discoveryError
     if (this.discoveryError) warnings.push(this.discoveryError)
     for (const host of this.hosts.values()) {
