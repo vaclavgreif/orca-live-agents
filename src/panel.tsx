@@ -17,6 +17,13 @@ let refreshPanel = async (): Promise<void> => {}
 export function setup(ctx: PanelContext): () => void {
   let pending: Promise<void> | undefined
   let again = false
+  const apply = (data: Snapshot) => {
+    if (ctx.signal.aborted) return
+    const old = read(snapshot)
+    if (data.epoch === old?.epoch && data.revision !== undefined && old?.revision !== undefined && data.revision < old.revision) return
+    set(snapshot, data)
+  }
+  ctx.subscriptions.push(plugin.on('agents.updated', (data) => { apply(data) }))
   const refresh = (): Promise<void> => {
     if (ctx.signal.aborted || !read(ctx.visible)) return Promise.resolve()
     if (pending) { again = true; return pending }
@@ -26,7 +33,7 @@ export function setup(ctx: PanelContext): () => void {
         again = false
         try {
           const data = await plugin.request('agents.snapshot', undefined, { signal: ctx.signal })
-          if (!ctx.signal.aborted) { set(snapshot, data); set(error, '') }
+          if (!ctx.signal.aborted) { apply(data); set(error, '') }
         } catch (cause) {
           if (!ctx.signal.aborted) { set(errorTitle, 'Refresh failed'); set(error, `Could not refresh agents. ${cause instanceof Error ? cause.message : 'Try again.'}`) }
         }
@@ -34,9 +41,10 @@ export function setup(ctx: PanelContext): () => void {
     })().finally(() => { pending = undefined; if (!ctx.signal.aborted) set(loading, false) })
     return pending
   }
+  ctx.subscriptions.push(plugin.on('agents.invalidate', () => { void refresh() }))
   refreshPanel = refresh
   for (const event of ['agent.status.changed', 'workspace.created', 'workspace.removed', 'workspace.changed'] as const) {
-    ctx.subscriptions.push(on(event, () => { void refresh() }))
+    ctx.subscriptions.push(on(event, (payload) => { if (event !== 'agent.status.changed' || !read(snapshot)?.live || ('terminalId' in payload && payload.terminalId)) void refresh() }))
   }
   // Events keep status live; reconciliation also removes sessions closed without an event.
   const timer = setInterval(() => { void refresh() }, 15000)

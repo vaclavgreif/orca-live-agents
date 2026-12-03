@@ -12,8 +12,9 @@ export type AgentRow = {
   since: number
   terminalId: string | null
 }
-export type Snapshot = { agents: AgentRow[]; warnings: string[]; diagnostics?: string[] }
+export type Snapshot = { epoch?: string; live?: boolean; revision?: number; agents: AgentRow[]; warnings: string[]; diagnostics?: string[] }
 declare module 'orca' {
+  interface PluginPanelEvents { 'agents.updated': Snapshot; 'agents.invalidate': Record<string, never> }
   interface PluginRequests {
     'agents.snapshot': { output: Snapshot }
     'agents.open': { input: { key: string }; output: { opened: boolean } }

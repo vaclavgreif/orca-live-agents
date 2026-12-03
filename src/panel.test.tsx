@@ -142,3 +142,29 @@ test('defaults to recent activity, supports saved order choices, and reorders li
   assert.deepEqual(panel.errors, [])
   assert.deepEqual(panel.warnings, [])
 })
+
+
+test('pushed status updates the panel without another inventory request and ignores old revisions', async () => {
+  let requests = 0
+  const host = mockHost({ requests: { 'agents.snapshot': () => { requests++; return { ...data, revision: 1, live: true } } } })
+  panel = await mount(panelModule, { host })
+  await panel.post('agents.updated', { ...data, revision: 3, live: true, agents: [{ ...data.agents[0], title: 'Live title', state: 'waiting' }] })
+  assert.ok(panel.find({ text: 'Live title' }))
+  await panel.post('agents.updated', { ...data, revision: 2, live: true })
+  assert.ok(panel.find({ text: 'Live title' }))
+  await panel.emit('agent.status.changed', { workspaceId: 'w1', paneKey: 'pane', state: 'working', receivedAt: 4 })
+  assert.equal(requests, 1)
+  await panel.post('agents.updated', { ...data, revision: 4, live: false })
+  await panel.emit('agent.status.changed', { workspaceId: 'w1', paneKey: 'pane', state: 'working', receivedAt: 5 })
+  assert.equal(requests, 2)
+})
+
+
+test('a restarted worker can publish fresh snapshots with its revision counter reset', async () => {
+  const host = mockHost({ requests: { 'agents.snapshot': () => ({ ...data, epoch: 'before', revision: 50 }) } })
+  panel = await mount(panelModule, { host })
+  await panel.post('agents.updated', { ...data, epoch: 'after', revision: 1, agents: [{ ...data.agents[0], title: 'After restart' }] })
+  assert.ok(panel.find({ text: 'After restart' }))
+  await panel.post('agents.updated', { ...data, epoch: 'after', revision: 0 })
+  assert.ok(panel.find({ text: 'After restart' }))
+})

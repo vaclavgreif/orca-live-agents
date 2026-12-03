@@ -3,8 +3,9 @@ import * as main from './worker'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { ChatLocation } from './navigation'
 
+const noFeed = () => ({ sync() {}, get() { return undefined }, isLive() { return false }, dispose() {} })
 const revealedChats: ChatLocation[] = []
-const workerModule = { default: (orca: OrcaWorkerApi) => main.default(orca, { revealChat: async (location) => { revealedChats.push(location) } }, async () => undefined) }
+const workerModule = { default: (orca: OrcaWorkerApi) => main.default(orca, { revealChat: async (location) => { revealedChats.push(location) } }, async () => undefined, noFeed) }
 
 let originalCli: string | undefined
 beforeEach(async () => {
@@ -14,6 +15,7 @@ beforeEach(async () => {
   process.env.ORCA_CLI_COMMAND = resolve('src/fixtures/fake-orca')
 })
 afterEach(() => {
+  main.deactivate()
   if (originalCli === undefined) delete process.env.ORCA_CLI_COMMAND
   else process.env.ORCA_CLI_COMMAND = originalCli
   delete process.env.LIVE_AGENTS_TEST_CLI_MODE
@@ -232,7 +234,7 @@ test('local chat clicks use native Orca identities and select the chosen chat af
   const module = { default: (orca: OrcaWorkerApi) => main.default(orca, { revealChat: async (location) => { revealedChats.push(location) } }, async () => [
     { sessionId: 'orca-first', worktreeId: 'repo::/tmp/alpha', title: 'First chat', agent: 'codex', state: 'done', updatedAt: 1 },
     { sessionId: 'orca-second', worktreeId: 'repo::/tmp/alpha', title: 'Second chat', agent: 'codex', state: 'working', updatedAt: 2 }
-  ]) }
+  ], noFeed) }
   const worker = await mountWorker(module, { host })
   try {
     const data = await worker.request('agents.snapshot')
@@ -244,4 +246,35 @@ test('local chat clicks use native Orca identities and select the chosen chat af
     assert.deepEqual(host.callsOf('workspace.open'), [{ workspaceId: 'alpha' }])
     assert.equal(host.callsOf('terminal.focus').length, 0)
   } finally { await worker.deactivate() }
+})
+
+
+test('native push patches only inventoried agents and performs no additional host reads', async () => {
+  let changed = () => {}
+  let live = false
+  let latest = { sessionId: 'native', workspaceId: 'repo::/tmp/alpha', state: 'waiting' as const, updatedAt: 20, since: 10 }
+  const host = mockHost({ results: {
+    'workspace.list': { workspaces: [workspaces[0]], truncated: false },
+    'agents.list': { agents: [] }
+  } })
+  const module = { default: (orca: OrcaWorkerApi) => main.default(orca, { revealChat: async () => {} }, async () => [
+    { sessionId: 'native', worktreeId: 'repo::/tmp/alpha', title: 'Shop', agent: 'codex', state: 'working', updatedAt: 1 }
+  ], (cb) => { changed = cb; return { sync() {}, isLive() { return live }, get(_host, id) { return id === 'native' ? latest : undefined }, dispose() {} } }) }
+  const worker = await mountWorker(module, { host })
+  try {
+    await worker.request('agents.snapshot')
+    const reads = host.callsOf('workspace.list').length
+    live = true; changed()
+    await new Promise((resolve) => setTimeout(resolve, 130))
+    const pushed = worker.posts.at(-1)?.payload as import('./protocol').Snapshot
+    assert.equal(pushed.agents.length, 1)
+    assert.equal(pushed.agents[0].state, 'waiting')
+    assert.equal(pushed.live, true)
+    assert.equal(host.callsOf('workspace.list').length, reads)
+    live = false; changed()
+    await new Promise((resolve) => setTimeout(resolve, 130))
+    const disconnected = worker.posts.at(-1)?.payload as import('./protocol').Snapshot
+    assert.equal(disconnected.live, false)
+    assert.equal(disconnected.agents[0].state, 'waiting')
+  } finally { main.deactivate(); await worker.deactivate() }
 })
