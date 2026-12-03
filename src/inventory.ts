@@ -4,9 +4,9 @@ import type { AgentRow, Snapshot } from './protocol'
 
 export type Route = { environment: string; workspaceId: string; sessionId: string | null; kind: 'chat' | 'terminal'; paneKey: string }
 export type InventoryRow = AgentRow & { route: Route }
-type BaseAgent = { sessionId: string | null; paneKey: string; native: boolean; title: string; agent: string; state: AgentRow['state']; updatedAt: number; since: number }
+type BaseAgent = { sessionId: string | null; paneKey: string; native: boolean; title: string; agent: string; state: AgentRow['state']; updatedAt: number; since: number; unread?: boolean }
 type Workspace = { id: string; name: string; project: string; bot: boolean; unread?: boolean; agents: BaseAgent[] }
-type Tab = { id: string; kind: string; sessionId?: string; title: string; agent: string; state?: AgentRow['state']; updatedAt: number }
+type Tab = { id: string; kind: string; sessionId?: string; title: string; agent: string; state?: AgentRow['state']; updatedAt: number; unread?: boolean }
 type Host = {
   id: string; name: string; workspaces: Workspace[]; tabs: Map<string, Tab[]>; tabsReady: boolean; eventsReady: boolean
   metadataReady: boolean; pending?: Promise<void>; again: boolean; error?: string; partial: boolean
@@ -41,7 +41,9 @@ export function parseWorkspaces(value: unknown): { workspaces: Workspace[]; part
       if (!current || typeof a.paneKey !== 'string') return []
       return [{ sessionId: typeof a.orcaSessionId === 'string' ? a.orcaSessionId : null, paneKey: a.paneKey,
         native: a.paneKey.startsWith('structured-agent-session-'), title: text(a.conversationName, text(a.displayName, text(a.taskTitle))),
-        agent: text(a.agentType, 'Agent'), state: current, updatedAt: time(a.updatedAt), since: time(a.stateStartedAt) }]
+        agent: text(a.agentType, 'Agent'), state: current, updatedAt: time(a.updatedAt), since: time(a.stateStartedAt),
+        ...(a.activity && typeof a.activity === 'object' && typeof (a.activity as { unread?: unknown }).unread === 'boolean'
+          ? { unread: (a.activity as { unread: boolean }).unread } : {}) }]
     }) : []
     return [{ id: w.worktreeId, name, project, bot: w.botHome === true || (typeof w.bot === 'string' && !!w.bot.trim()),
       ...(typeof w.unread === 'boolean' ? { unread: w.unread } : {}), agents }]
@@ -53,7 +55,8 @@ function parseTabs(snapshot: Record<string, unknown>): Tab[] {
   return snapshot.tabs.flatMap((t) => {
     if (!t || typeof t.id !== 'string' || typeof t.type !== 'string') return []
     return [{ id: t.id, kind: t.type, ...(typeof t.sessionId === 'string' ? { sessionId: t.sessionId } : {}),
-      title: text(t.title), agent: text(t.agent, 'Agent'), ...(state(t.chatStatus?.state) ? { state: state(t.chatStatus.state)! } : {}), updatedAt: time(t.chatStatus?.updatedAt) }]
+      title: text(t.title), agent: text(t.agent, 'Agent'), ...(state(t.chatStatus?.state) ? { state: state(t.chatStatus.state)! } : {}), updatedAt: time(t.chatStatus?.updatedAt),
+      ...(typeof t.unread === 'boolean' ? { unread: t.unread } : {}) }]
   })
 }
 
@@ -175,12 +178,12 @@ export class NativeInventory {
       else if (event.type === 'end') lost()
       else if (typeof event.type === 'string') {
         if (/environment/i.test(event.type)) void this.discover()
-        if (/^(worktree|workspace|repo|folder|project)/i.test(event.type) || /unread|agentOrchestration|terminalAgent|terminalExit/i.test(event.type)) this.scheduleRefresh(host)
+        if (/^(worktree|workspace|repo|folder|project)/i.test(event.type) || /unread|agentListChanged|agentOrchestration|terminalAgent|terminalExit/i.test(event.type)) this.scheduleRefresh(host)
       }
     })
   }
   snapshot(): Snapshot {
-    const rows = new Map<string, InventoryRow>(), warnings: string[] = [], diagnostics = ['Live Agents 0.3.1', 'Native workspace/tab/status inventory; no CLI inventory calls.']
+    const rows = new Map<string, InventoryRow>(), warnings: string[] = [], diagnostics = ['Live Agents 0.3.2', 'Native workspace/tab/status inventory; no CLI inventory calls.']
     let live = this.hosts.size > 0 && !this.discoveryError
     if (this.discoveryError) warnings.push(this.discoveryError)
     for (const host of this.hosts.values()) {
@@ -193,25 +196,27 @@ export class NativeInventory {
         if (w.bot) continue
         const tabs = host.tabs.get(w.id)
         const nativeTabs = host.tabsReady ? (tabs ?? []).filter((t) => t.kind === 'agent-session' && t.sessionId) : undefined
-        const nativeAgents = nativeTabs ?? w.agents.filter((a) => a.native && a.sessionId).map((a) => ({ id: '', kind: 'agent-session', sessionId: a.sessionId!, title: a.title, agent: a.agent, state: a.state, updatedAt: a.updatedAt }))
+        const nativeAgents: Tab[] = nativeTabs ?? w.agents.filter((a) => a.native && a.sessionId).map((a) => ({ id: '', kind: 'agent-session', sessionId: a.sessionId!, title: a.title, agent: a.agent, state: a.state, updatedAt: a.updatedAt, unread: a.unread }))
         for (const tab of nativeAgents) {
           const id = tab.sessionId!
           const pushed = this.status.get(host.id, id)
           const base = w.agents.find((a) => a.sessionId === id)
           const status = pushed?.workspaceId === w.id && (this.status.isLive(host.id) || pushed.updatedAt >= Math.max(base?.updatedAt ?? 0, tab.updatedAt)) ? pushed : undefined
           const current = status?.state ?? tab.state ?? base?.state
+          const unread = tab.unread ?? base?.unread ?? w.unread
           if (!current) continue
           const key = JSON.stringify([host.id, w.id, id])
           rows.set(key, { key, workspaceId: w.id, workspace: w.name, project: w.project, branch: w.name,
-            ...(w.unread === undefined ? {} : { unread: w.unread }), title: status?.title || tab.title || base?.title || `${tab.agent} · ${w.name}`,
+            ...(unread === undefined ? {} : { unread }), title: status?.title || tab.title || base?.title || `${tab.agent} · ${w.name}`,
             agent: tab.agent, state: current, lastActivityAt: Math.max(status?.updatedAt ?? 0, tab.updatedAt, base?.updatedAt ?? 0), since: status?.since ?? base?.since ?? 0, terminalId: null,
             route: { environment: host.id, workspaceId: w.id, sessionId: id, kind: 'chat', paneKey: '' } })
         }
         for (const a of w.agents.filter((a) => !a.native)) {
           if (host.tabsReady && !(tabs ?? []).some((t) => t.kind === 'terminal' && a.paneKey.startsWith(`${t.id}:`))) continue
           const key = JSON.stringify([host.id, w.id, a.sessionId ?? a.paneKey])
+          const unread = (tabs ?? []).find((t) => t.kind === 'terminal' && a.paneKey.startsWith(`${t.id}:`))?.unread ?? a.unread ?? w.unread
           rows.set(key, { key, workspaceId: w.id, workspace: w.name, project: w.project, branch: w.name,
-            ...(w.unread === undefined ? {} : { unread: w.unread }), title: a.title || `${a.agent} · ${w.name}`, agent: a.agent,
+            ...(unread === undefined ? {} : { unread }), title: a.title || `${a.agent} · ${w.name}`, agent: a.agent,
             state: a.state, lastActivityAt: a.updatedAt, since: a.since, terminalId: null,
             route: { environment: host.id, workspaceId: w.id, sessionId: a.sessionId, kind: 'terminal', paneKey: a.paneKey } })
         }

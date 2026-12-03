@@ -18,7 +18,7 @@ Requires Orca 1.4.285 or newer. Remote hosts must already be paired in the deskt
 Use **Install plugin → Git** with:
 
 ```text
-https://github.com/vaclavgreif/orca-live-agents#v0.3.1
+https://github.com/vaclavgreif/orca-live-agents#v0.3.2
 ```
 
 Or install with the desktop computer's CLI:
@@ -69,7 +69,7 @@ Remote requests reuse the desktop's saved pairings. Local subscriptions use an a
 
 Prompts, tool inputs and reply text are discarded at the native data boundary. Panels receive display metadata only; routing stays in the worker. The plugin does not send prompts, start or stop agents, rename projects or persist connection secrets. Only panel preferences are saved.
 
-Unread is supplied per workspace by Orca, so agents sharing a workspace share its unread indicator. Activity uses native chat/status and agent metadata timestamps; unknown timestamps sort last.
+Unread uses Orca’s native per-agent activity verdict or tab marker when available, including explicit read markers. Older hosts without those fields fall back to the workspace indicator. Native agent-list changes invalidate the metadata cache so reading a conversation updates its dot. Activity uses native chat/status and agent metadata timestamps; unknown timestamps sort last.
 
 ## Verify
 

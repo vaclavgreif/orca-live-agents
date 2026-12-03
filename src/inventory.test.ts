@@ -70,6 +70,33 @@ test('native metadata invalidations update unread state and are coalesced', asyn
   } finally { f.hub.dispose() }
 })
 
+test('native per-agent unread verdicts override the older workspace marker and update when read', async () => {
+  const f = fixture()
+  const second = { ...agent, orcaSessionId: 'b', paneKey: 'structured-agent-session-b:surface', activity: { listed: true, unread: false } }
+  f.metadata({ worktrees: [{ ...workspace, unread: false, agents: [{ ...agent, activity: { listed: true, unread: true } }, second] }] })
+  try {
+    await f.hub.read(); f.ready()
+    f.stream('session.tabs.subscribeAll').receive({ type: 'updated', worktree: 'w', tabs: [tab(), tab('b')] })
+    assert.deepEqual(f.hub.snapshot().agents.map((row) => row.unread), [true, false])
+    f.metadata({ worktrees: [{ ...workspace, unread: true, agents: [{ ...agent, activity: { listed: true, unread: false } }, second] }] })
+    f.stream('runtime.clientEvents.subscribe').receive({ type: 'agentListChanged' })
+    await pause(150)
+    assert.equal(f.calls(), 2)
+    assert.deepEqual(f.hub.snapshot().agents.map((row) => row.unread), [false, false])
+  } finally { f.hub.dispose() }
+})
+
+test('native tab unread markers are retained when no per-agent verdict is available', async () => {
+  const f = fixture()
+  try {
+    await f.hub.read(); f.ready()
+    f.stream('session.tabs.subscribeAll').receive({ type: 'updated', worktree: 'w', tabs: [{ ...tab(), unread: true }] })
+    assert.equal(f.hub.snapshot().agents[0].unread, true)
+    f.stream('session.tabs.subscribeAll').receive({ type: 'updated', worktree: 'w', tabs: [{ ...tab(), unread: false }] })
+    assert.equal(f.hub.snapshot().agents[0].unread, false)
+  } finally { f.hub.dispose() }
+})
+
 test('disconnects preserve inventory, reconnect and ignore callbacks from retired sockets', async () => {
   const f = fixture()
   try {
