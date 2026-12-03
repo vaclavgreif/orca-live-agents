@@ -1,7 +1,4 @@
-import { createRequire } from 'node:module'
-import { readdirSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { initializeEnvironmentStore, localRuntimeClient, runtimeClientModule } from './navigation'
+import { subscribeNative } from './native-runtime'
 import type { AgentRow } from './protocol'
 
 export type NativeStatus = {
@@ -43,59 +40,11 @@ export function parseStatusEvent(value: unknown): StatusEvent | undefined {
   }
 }
 
-/** Uses Orca's own authenticated/E2EE transport. No credentials enter panel messages or storage. */
-export const connectNativeStatusStream: StreamConnector = async (environment, receive, lost, signal) => {
-  const file = runtimeClientModule()
-  initializeEnvironmentStore(file)
-  const require = createRequire(file)
-  const runtime = dirname(file)
-  const out = join(runtime, '..', '..')
-  const chunks = join(out, 'main', 'chunks')
-  const files = readdirSync(chunks).filter((name) => /^remote-runtime-subscription-transport-[\w-]+\.js$/.test(name))
-  if (files.length !== 1) throw new Error('Native streaming transport is unavailable in this Orca build.')
-  type Connection = { endpoint: string }
-  let connection: Connection
-  if (environment === 'local') {
-    const result = (await localRuntimeClient().call('pairing.createOffer', {
-      scope: 'runtime', address: '127.0.0.1', grantDesktopControl: false
-    })).result as { available?: boolean; pairingUrl?: string }
-    if (!result.available || typeof result.pairingUrl !== 'string') throw new Error('Local streaming connection is unavailable.')
-    const { parsePairingCode } = require(join(out, 'shared/remote-runtime/pairing/pairing.js'))
-    const { pairedRuntimeConnectionFromOffer } = require(join(out, 'shared/remote-runtime/pairing/paired-runtime-connection.js'))
-    const offer = parsePairingCode(result.pairingUrl)
-    if (!offer) throw new Error('Invalid local streaming connection.')
-    connection = pairedRuntimeConnectionFromOffer(offer)
-    const url = new URL(connection.endpoint)
-    url.hostname = '127.0.0.1'
-    connection.endpoint = url.toString()
-  } else {
-    const { getDefaultUserDataPath } = require(join(runtime, 'profile/metadata.js'))
-    const { resolveRemoteConnection } = require(join(runtime, 'pairing/runtime-remote-pairing.js'))
-    connection = await resolveRemoteConnection(getDefaultUserDataPath(), null, environment)
-  }
-  signal.throwIfAborted()
-  const session = require(join(out, 'shared/agent-session/capabilities/agent-session-runtime-capabilities.js'))
-  const surface = require(join(out, 'shared/agent-session/capabilities/structured-agent-session-surface-capabilities.js'))
-  const capabilities = [session.STRUCTURED_AGENT_SESSION_RUNTIME_CAPABILITY, session.CLAUDE_STRUCTURED_AGENT_SESSION_RUNTIME_CAPABILITY,
-    surface.STRUCTURED_AGENT_SESSION_REGISTERED_AGENTS_RUNTIME_CAPABILITY, surface.PI_STRUCTURED_DIALOGS_RUNTIME_CAPABILITY]
-  if (capabilities.some((c) => typeof c !== 'string')) throw new Error('Native status capabilities are unavailable.')
-  type Subscribe = (connection: Connection, method: string, params: undefined, timeout: number,
-    callbacks: { onResponse(frame: { ok?: boolean; result?: unknown }): void; onError(): void; onClose(): void },
-    options: { clientCapabilities: string[]; signal: AbortSignal; idlePassive: boolean }) => Promise<Stream>
-  const subscribe = require(join(chunks, files[0])).t as Subscribe
-  if (typeof subscribe !== 'function') throw new Error('Native streaming interface changed.')
-  let failed = false
-  const disconnect = () => { if (!failed && !signal.aborted) { failed = true; lost() } }
-  return subscribe(connection, 'agentSession.subscribeStatus', undefined, 12000, {
-    onResponse(frame) {
-      if (frame.ok === false) { disconnect(); return }
-      if (failed || signal.aborted) return
-      const event = parseStatusEvent(frame.result)
-      if (event) receive(event)
-    },
-    onError: disconnect, onClose: disconnect
-  }, { clientCapabilities: capabilities, signal, idlePassive: true })
-}
+export const connectNativeStatusStream: StreamConnector = (environment, receive, lost, signal) =>
+  subscribeNative(environment, 'agentSession.subscribeStatus', (value) => {
+    const event = parseStatusEvent(value)
+    if (event) receive(event)
+  }, lost, signal)
 
 type HostFeed = {
   controller: AbortController; stream?: Stream; retry?: ReturnType<typeof setTimeout>; ready: boolean
@@ -118,7 +67,7 @@ export class NativeStatusFeed implements FeedBridge {
   }
   get(host: string, sessionId: string): NativeStatus | undefined {
     const feed = this.hosts.get(host)
-    return feed?.ready ? feed.statuses.get(sessionId) : undefined
+    return feed?.statuses.get(sessionId)
   }
   isLive(host: string): boolean { return this.hosts.get(host)?.ready === true }
   private start(host: string, feed: HostFeed): void {

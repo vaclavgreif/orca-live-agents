@@ -29,12 +29,12 @@ test('shows active agents across workspaces, filters done, opens a selected agen
   assert.deepEqual(panel.refusals, [])
 })
 
-test('agent event refreshes status and closed agents disappear', async () => {
+test('native inventory push removes closed agents', async () => {
   let current = data
   const host = mockHost({ requests: { 'agents.snapshot': () => current } })
   panel = await mount(panelModule, { host })
   current = { agents: [], warnings: [] }
-  await panel.emit('agent.status.changed', { workspaceId: 'w1', paneKey: 'pane', state: 'done', receivedAt: 1 })
+  await panel.post('agents.updated', { ...current, epoch: 'native', revision: 1, live: true })
   assert.equal(panel.find({ testId: 'working' }), null)
   assert.ok(panel.find({ type: 'EmptyState' }))
   assert.deepEqual(panel.refusals, [])
@@ -135,7 +135,7 @@ test('defaults to recent activity, supports saved order choices, and reorders li
   assert.equal(panel.persisted.plugin['sort-order'], 'unread')
   await panel.select({ label: 'Order agents' }, 'newest')
   current = { ...current, agents: current.agents.map((row) => row.key === 'alpha' ? { ...row, lastActivityAt: 500 } : row) }
-  await panel.emit('agent.status.changed', { workspaceId: 'w1', paneKey: 'pane', state: 'working', receivedAt: 500 })
+  await panel.post('agents.updated', { ...current, epoch: 'sorting', revision: 1, live: true })
   assert.deepEqual(keys(), ['alpha', 'zeta', 'missing'])
   await panel.type({ label: 'Search agents' }, 'zeta')
   assert.deepEqual(keys(), ['zeta'])
@@ -155,7 +155,7 @@ test('pushed status updates the panel without another inventory request and igno
   await panel.emit('agent.status.changed', { workspaceId: 'w1', paneKey: 'pane', state: 'working', receivedAt: 4 })
   assert.equal(requests, 1)
   await panel.post('agents.updated', { ...data, revision: 4, live: false })
-  await panel.emit('agent.status.changed', { workspaceId: 'w1', paneKey: 'pane', state: 'working', receivedAt: 5 })
+  await panel.press({ label: 'Refresh agents' })
   assert.equal(requests, 2)
 })
 

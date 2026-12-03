@@ -1,30 +1,31 @@
 # Live Agents for Orca
 
-An always-visible right-sidebar panel listing agents across Orca workspaces. Keep the project tree on the left and Live Agents on the right.
+An always-visible right-sidebar panel listing agents across local and paired Orca hosts. Keep the project tree on the left and Live Agents on the right.
 
 - Defaults to newest activity within each status group. The order selector also offers oldest activity, project name and unread first; your choice is saved. Unknown activity times sort last.
-- Search by project, task title, workspace, branch or agent name; filtering is instant and case-insensitive. Show done also applies to search results.
-- Compact two-line rows show a bold project name and task title, using small text close to Orca’s project sidebar.
-- Hides bot homes and bot-owned workspaces using Orca’s workspace ownership metadata, including bot worker sessions.
-- Groups local and paired remote agents into Needs you, Working and optional Done.
-- Uses small colored dots: amber for working/waiting, red for blocked, green for done, and a separate blue dot for unread updates. Unread completed work remains visible even with Show done off.
-- Native chat status streams push updates directly into the right-hand panel. A 15-second inventory reconciliation still discovers opened/closed agents, updates unread metadata and covers terminal agents; chat status changes arrive through push without waiting for it. Disconnected feeds automatically fall back to those periodic snapshots. Workspace changes and manual refresh still reconcile immediately.
-- Local native chats use Orca’s native agent inventory and `agentSession.reveal` request to select the exact conversation, with a follow-up check of the active tab. Clicking a terminal agent focuses its pane. Native chats reveal their remote workspace through Orca’s local desktop reveal request; terminal commands cannot address native chat IDs.
+- Search instantly by project, task title, workspace, branch or agent name.
+- Compact two-line rows show a bold project name and task title.
+- Hides bot homes and bot-owned workspaces using native workspace ownership metadata.
+- Groups agents into Needs you, Working and optional Done. Unread completed work remains visible with Show done off.
+- Small colored dots show status, with a separate blue unread dot.
 - Uses Orca's native components, keyboard controls and current theme.
-- Reports failed refreshes and partial results rather than silently hiding them.
-- Keeps version and remote diagnostics inside expandable Connection details, with a small Show done button in the header.
+- Connection details contains version, per-host connection state and diagnostics; errors and partial inventories are reported.
 
-Requires Orca 1.4.260 or newer. Remote hosts must already be paired in the desktop app. The worker discovers servers from the desktop's saved pairings as well as its workspace list, then invokes Orca's bundled CLI once per remote host on each refresh, using the desktop's existing pairing. No credentials need to be entered into the plugin. Local native chat titles and Orca session identities come directly from the runtime agent inventory. If that inventory cannot be read, the panel reports the limitation and retains the public plugin API fallback.
+Requires Orca 1.4.285 or newer. Remote hosts must already be paired in the desktop app. Version 0.3.0 replaces CLI inventory collection with direct native runtime requests and subscriptions.
 
 ## Install on the computer running the Orca desktop app
 
-Run this on the computer running Orca's desktop app:
+Use **Install plugin → Git** with:
+
+```text
+https://github.com/vaclavgreif/orca-live-agents#v0.3.0
+```
+
+Or install with the desktop computer's CLI:
 
 ```sh
 orca plugin install vaclavgreif/orca-live-agents --json
 ```
-
-Repository: https://github.com/vaclavgreif/orca-live-agents
 
 Orca prints the requested access and an approval fingerprint. Review it and run the exact command it prints with `--approve <fingerprint>`. Open **Live Agents** using the activity icon in the right sidebar, or:
 
@@ -32,23 +33,43 @@ Orca prints the requested access and an approval fingerprint. Review it and run 
 orca plugin open vaclavgreif.live-agents --panel live-agents --json
 ```
 
-Installing on a headless server alone cannot open the panel in a desktop window. The panel uses the workspaces exposed by the Orca host where its worker runs.
-
-For development instead of a copied installation:
+Installing on a headless server alone cannot open a desktop panel. For development, use:
 
 ```sh
 orca plugin dev load /absolute/path/to/orca-live-agents --json
 ```
 
-## Access
+## Native inventory and updates
 
-The Node worker runs under your local user account. Its declared Orca capabilities are:
+The worker reads an initial `worktree.ps` snapshot directly through Orca's native runtime client, discovers saved paired hosts through Orca's environment store, and maintains a cached inventory from three native subscriptions per host:
 
-- `workspace:read`: discover workspaces and their metadata.
-- `agent:read`: list agents and receive status changes.
-- `workspace:write`: open a workspace or focus a terminal when you click a row. This is Orca's shared capability for UI navigation; the plugin does not rename, hide, or modify projects.
+- `session.tabs.subscribeAll`: authoritative open-tab membership, including chat opens and closes.
+- `agentSession.subscribeStatus`: chat state, title and activity changes.
+- `runtime.clientEvents.subscribe`: workspace, ownership, unread and terminal metadata invalidations. Related invalidations are coalesced into a direct native metadata read.
 
-For remote hosts the worker runs fixed `orca agent list --environment ... --json` commands with argument arrays, without a shell. The CLI may include reply previews; the plugin discards them and retains agent metadata only. Clicking a remote terminal row runs `orca terminal switch` for that paired host and verifies navigation. Clicking a native chat advertises native-chat support when reading its actual tab from the remote server and reveals its workspace in the desktop, naming the paired host separately from the raw workspace ID. On releases with worker-backed pairing storage, the embedded client selects Orca’s CLI in-process storage mode before reading pairings, avoiding missing background-worker entry files after updates. This uses Orca’s bundled runtime client because its public plugin API cannot resolve these remote workspace IDs. For remote workspaces the desktop can retain its selected native chat tab when a workspace has multiple chats; exact remote native-chat tab selection is not guaranteed by the reveal endpoint. Local chat clicks use the separate native chat reveal API and verify the selected session. The plugin does not send prompts or start or stop agents, and stores no data outside Orca's panel preferences.
+Healthy connections have no periodic inventory polling and launch no CLI subprocesses. Panels read the worker's cache and receive pushed updates. An initial native snapshot is still necessary when the worker starts. Manual refresh requests a new native snapshot; while a connection is unavailable, a visible panel also retries native snapshots every 15 seconds. Streams reconnect independently with backoff and reject callbacks from retired connections. An unavailable remote host does not delay a healthy local host's first snapshot.
+
+Open tabs control chat membership. Retained closed chats and bot sessions in the status feed cannot create rows. Terminal agents come from native workspace metadata, constrained by open terminal tabs. Up to 16 hosts receive chat status subscriptions, with up to 2,000 status records per host; additional hosts retain native inventory snapshots and recovery refreshes. Truncated workspace inventories are reported.
+
+The native transport uses Orca internals, which may change between releases. If subscriptions are unavailable, Connection details reports native snapshot fallback. If the native inventory itself fails, existing cached rows are retained and a warning is shown.
+
+## Navigation
+
+Local chats use `agentSession.reveal`, followed by verification of the selected session. Terminal rows use native terminal focus/reveal requests and require navigation confirmation. Remote native chats resolve their actual tab on the paired server, then reveal its workspace in the desktop. With multiple chats in a remote workspace, Orca may retain the currently selected chat; exact remote chat selection is not guaranteed by that endpoint.
+
+## Access and data
+
+The trusted Node worker runs under your local user account. Its declared capabilities remain:
+
+- `workspace:read`: read workspace metadata.
+- `agent:read`: read agent metadata and statuses.
+- `workspace:write`: navigate when you click a row.
+
+Remote requests reuse the desktop's saved pairings. Local subscriptions use an authenticated loopback runtime pairing without desktop control; its credentials remain in worker memory. On worker-backed Orca releases, the embedded client selects Orca's in-process CLI storage implementation before reading pairings, avoiding missing background-worker entry files after updates. This does not execute the CLI.
+
+Prompts, tool inputs and reply text are discarded at the native data boundary. Panels receive display metadata only; routing stays in the worker. The plugin does not send prompts, start or stop agents, rename projects or persist connection secrets. Only panel preferences are saved.
+
+Unread is supplied per workspace by Orca, so agents sharing a workspace share its unread indicator. Activity uses native chat/status and agent metadata timestamps; unknown timestamps sort last.
 
 ## Verify
 
@@ -59,16 +80,4 @@ npm ci
 npm run typecheck
 ```
 
-Check scenarios cover empty, busy and disconnected states. Behavior tests cover grouping, filtering, status updates, opening agents and refresh errors. Source code is TypeScript/TSX with no build step or runtime dependencies. TypeScript and Node types are development dependencies only.
-
-Unread status comes from Orca per workspace, not per conversation. All agents in the same unread workspace share its indicator. Local workspace status and remote `worktree ps` supply it; the plugin does not invent an unread state when Orca cannot supply one.
-
-Activity uses the remote agent’s updated timestamp. Local agents use the latest workspace activity or agent state change exposed by Orca; agents sharing a local workspace may therefore share an activity time.
-
-## Native push status
-
-The worker uses Orca’s internal `agentSession.subscribeStatus` transport for local and saved paired hosts. Local streaming uses an authenticated loopback runtime pairing, without desktop control; its credentials remain in worker memory. Remote streams reuse the desktop’s saved pairing. No connection secrets, prompts, tool inputs or reply text are sent to the panel or stored by the plugin.
-
-The open-agent inventory controls membership and bot filtering. Streaming only patches already-listed native chat sessions, so retained bot chats and closed historical sessions do not appear merely because they exist in a stream snapshot. Unknown/moved sessions wait for inventory reconciliation. Native push includes state, title, activity time and exact chat identity; unread metadata and terminal agents still use reconciliation.
-
-One connection per host is shared across panels. Streams retry with backoff, ignore retired connections and out-of-order status frames, and close when the plugin stops. Up to 16 hosts and 2,000 status records per host stream at once; additional coverage uses polling. If Orca changes its internal transport, the existing polling path remains available, with stream connection status shown under Connection details.
+Panel scenarios cover empty, busy, unread completed, connecting and disconnected states. Tests cover native membership changes, bot exclusion, cached reads, metadata invalidation coalescing, reconnects, offline hosts, navigation, sorting and filtering. Source is TypeScript/TSX with no build step or runtime dependencies.

@@ -2,10 +2,10 @@
   "manifestVersion": 2,
   "id": "live-agents",
   "name": "Live Agents",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Live agent status across all Orca workspaces in the right sidebar.",
   "engines": {
-    "orca": ">=1.4.260"
+    "orca": ">=1.4.285"
   },
   "execution": "trusted-worker",
   "pluginApi": 1,

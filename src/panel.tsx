@@ -1,6 +1,6 @@
 import {
   atom, Badge, Box, Button, Callout, Collapsible, EmptyState, IconButton, Image, Input, List, ListItem,
-  on, plugin, read, Row, Select, set, Spinner, Stack, Text,
+  plugin, read, Row, Select, set, Spinner, Stack, Text,
   type PanelContext
 } from 'orca'
 import type { AgentRow, Snapshot } from './protocol'
@@ -24,7 +24,7 @@ export function setup(ctx: PanelContext): () => void {
     set(snapshot, data)
   }
   ctx.subscriptions.push(plugin.on('agents.updated', (data) => { apply(data) }))
-  const refresh = (): Promise<void> => {
+  const refresh = (force = false): Promise<void> => {
     if (ctx.signal.aborted || !read(ctx.visible)) return Promise.resolve()
     if (pending) { again = true; return pending }
     set(loading, true)
@@ -32,7 +32,7 @@ export function setup(ctx: PanelContext): () => void {
       do {
         again = false
         try {
-          const data = await plugin.request('agents.snapshot', undefined, { signal: ctx.signal })
+          const data = await plugin.request('agents.snapshot', force ? { refresh: true } : undefined, { signal: ctx.signal })
           if (!ctx.signal.aborted) { apply(data); set(error, '') }
         } catch (cause) {
           if (!ctx.signal.aborted) { set(errorTitle, 'Refresh failed'); set(error, `Could not refresh agents. ${cause instanceof Error ? cause.message : 'Try again.'}`) }
@@ -42,12 +42,9 @@ export function setup(ctx: PanelContext): () => void {
     return pending
   }
   ctx.subscriptions.push(plugin.on('agents.invalidate', () => { void refresh() }))
-  refreshPanel = refresh
-  for (const event of ['agent.status.changed', 'workspace.created', 'workspace.removed', 'workspace.changed'] as const) {
-    ctx.subscriptions.push(on(event, (payload) => { if (event !== 'agent.status.changed' || !read(snapshot)?.live || ('terminalId' in payload && payload.terminalId)) void refresh() }))
-  }
-  // Events keep status live; reconciliation also removes sessions closed without an event.
-  const timer = setInterval(() => { void refresh() }, 15000)
+  refreshPanel = () => refresh(true)
+  // Native streams own changes; the timer is only recovery for unsupported/disconnected streams.
+  const timer = setInterval(() => { if (!read(snapshot)?.live) void refresh(true) }, 15000)
   void refresh()
   return () => { clearInterval(timer); refreshPanel = async () => {} }
 }
@@ -128,11 +125,11 @@ export default function Panel() {
     ]} onChange={(value) => set(sortOrder, value)} />
     {failure ? <Callout tone="danger" title={failureTitle}><Text>{failure}</Text>{data && failureTitle === 'Refresh failed' ? <Text>Showing the last successful refresh.</Text> : null}</Callout> : null}
     {data?.warnings.length ? <Callout tone="warning" title="Some agents may be missing"><Text>{data.warnings.join(' ')}</Text></Callout> : null}
-    {!data && busy ? <Spinner label="Loading agents" /> : null}
+    {(!data && busy || data?.loading && !data.agents.length) ? <Spinner label="Connecting to Orca" /> : null}
     {group('Needs you', needsYou, 'warning')}
     {group('Working', working, 'accent')}
     {group('Done', visibleDone, 'neutral')}
-    {data && !needsYou.length && !working.length && !visibleDone.length ? <EmptyState icon={query ? 'search' : 'activity'} title={query ? 'No matching agents' : 'No active agents'} description={done.length ? 'Enable Show done to see completed agents.' : query ? 'Try another search or clear the field.' : 'Agents appear here when they report a status in Orca.'} /> : null}
+    {data && !data.loading && !needsYou.length && !working.length && !visibleDone.length ? <EmptyState icon={query ? 'search' : 'activity'} title={query ? 'No matching agents' : 'No active agents'} description={done.length ? 'Enable Show done to see completed agents.' : query ? 'Try another search or clear the field.' : 'Agents appear here when they report a status in Orca.'} /> : null}
     {data?.diagnostics ? <Collapsible title="Connection details"><Stack gap="xs">{data.diagnostics.map((line, index) => <Text key={String(index)} size="xs" muted>{line}</Text>)}</Stack></Collapsible> : null}
   </Stack>
 }
